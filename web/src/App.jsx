@@ -132,10 +132,13 @@ const AUTO_MODES = new Set([
   "json-to-xml",
   "xml-to-yaml",
   "yaml-to-xml",
+  "xml-to-xsd",
+  "xsd-to-xml",
+  "validate",
   "format-xml",
 ]);
 
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 5 MB
 
 function getFileExtension(filename) {
   const idx = filename.lastIndexOf(".");
@@ -175,6 +178,14 @@ function getAstStats(node) {
     if (childStats.depth > maxChildDepth) maxChildDepth = childStats.depth;
   }
   return { nodes, depth: 1 + maxChildDepth };
+}
+
+function getXmlTokensSafe(xmlText, pretty = true) {
+  try {
+    return formatXml(xmlText, { pretty, indent: 2 }).tokens || [];
+  } catch {
+    return [];
+  }
 }
 
 function computeConversion(modeId, input, xsdInput, options) {
@@ -318,19 +329,24 @@ function computeConversion(modeId, input, xsdInput, options) {
       };
     }
 
-    if (modeId === "xsd-to-xml") {
+   if (modeId === "xsd-to-xml") {
       const res = xsdToSampleXml(input, {
         includeOptional: options.includeOptional,
         pretty: options.pretty,
         indent: 2,
       });
+      const sampleTokens =
+        res.tokens || res.xsdTokens || getXmlTokensSafe(res.xml, options.pretty);
       return {
         output: res.xml,
-        tokens: [],
+        tokens: sampleTokens,
         ast: res.sampleAst,
         astLabel: "Generated Sample XML AST",
         errors: [],
-        status: { tone: "ok", text: "OK — sample XML generated from XSD" },
+        status: {
+          tone: "ok",
+          text: `OK — sample XML generated (${sampleTokens.length} tokens)`,
+        },
         isError: false,
       };
     }
@@ -474,8 +490,13 @@ export default function App() {
     return res;
   }
 
-  async function runAutoEngine(mode, text, opts, { switchTab = false, signal } = {}) {
-    if (text.trim() === "") {
+  async function runAutoEngine(
+    mode,
+    text,
+    opts,
+    { switchTab = false, signal, xsdText = xsdInput } = {}
+  ) {
+    if (text.trim() === "" || (mode === "validate" && xsdText.trim() === "")) {
       applyResult({ empty: true });
       return;
     }
@@ -491,10 +512,10 @@ export default function App() {
             {
               source: "UnsupportedModeError",
               target: "xml",
-              message: `Mode "${mode}" requires full XSD engine. Switch back to Manual JS.`,
+              message: `Mode "${mode}" is only available in Manual JS.`,
             },
           ],
-          status: { tone: "error", text: "XSD modes require Manual JS engine" },
+          status: { tone: "error", text: "Mode requires Manual JS engine" },
           isError: true,
         },
         { switchTab }
@@ -506,7 +527,12 @@ export default function App() {
       const response = await fetch(`${AUTO_API_URL}/api/convert`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ modeId: mode, input: text, options: opts }),
+        body: JSON.stringify({
+          modeId: mode,
+          input: text,
+          xsdInput: xsdText,
+          options: opts,
+        }),
         signal,
       });
 
@@ -529,7 +555,7 @@ export default function App() {
             errors: [
               {
                 source: err.source || "Error",
-                target: "xml",
+                target: err.target || "xml",
                 message: err.message || "Auto-parser request failed.",
                 line: err.line,
                 col: err.col,
@@ -546,15 +572,15 @@ export default function App() {
       applyResult(
         {
           output: data.output,
-          tokens: [],
-          ast: null,
-          astLabel: "AST unavailable in Auto mode",
-          errors: [],
+          tokens: data.tokens || [],
+          ast: data.ast || null,
+          astLabel: data.astLabel || "AST unavailable in Auto mode",
+          errors: data.errors || [],
           status: {
-            tone: "ok",
+            tone: data.isError ? "error" : "ok",
             text: `${data.statusText} · ${data.durationMs} ms`,
           },
-          isError: false,
+          isError: Boolean(data.isError),
         },
         { switchTab }
       );
@@ -586,7 +612,10 @@ export default function App() {
   function handleRun() {
     isTypingRef.current = false;
     if (engine === "auto") {
-      runAutoEngine(modeId, input, options, { switchTab: true });
+      runAutoEngine(modeId, input, options, {
+        switchTab: true,
+        xsdText: xsdInput,
+      });
     } else {
       const res = runManualTimed(modeId, input, xsdInput, options);
       applyResult(res, { switchTab: true });
@@ -651,6 +680,7 @@ export default function App() {
         runAutoEngine(modeId, input, options, {
           switchTab: false,
           signal: controller.signal,
+          xsdText: xsdInput,
         });
       } else {
         const res = runManualTimed(modeId, input, xsdInput, options);
@@ -676,6 +706,9 @@ export default function App() {
     const next = MODES.find((m) => m.id === nextId);
     if (!next) return;
     isTypingRef.current = false;
+    if (engine === "auto" && !AUTO_MODES.has(nextId)) {
+      setEngine("manual");
+    }
     setModeId(nextId);
     setInput(next.sample);
     if (nextId === "validate") setXsdInput(SAMPLE_XSD);
@@ -687,6 +720,9 @@ export default function App() {
     const nextId = SWAP_MAP[modeId];
     if (!nextId || !output) return;
     isTypingRef.current = false;
+    if (engine === "auto" && !AUTO_MODES.has(nextId)) {
+      setEngine("manual");
+    }
     setModeId(nextId);
     setInput(output);
     setActiveTab("result");
@@ -761,7 +797,10 @@ export default function App() {
       else setInput(text);
 
       if (engine === "auto") {
-        runAutoEngine(modeId, nextInput, options, { switchTab: true });
+        runAutoEngine(modeId, nextInput, options, {
+          switchTab: true,
+          xsdText: nextXsd,
+        });
       } else {
         const res = runManualTimed(modeId, nextInput, nextXsd, options);
         applyResult(res, { switchTab: true });
@@ -1257,8 +1296,8 @@ export default function App() {
           </div>
 
           {/* Obsidian Output Column */}
-          <div className="bg-[#0D0D12] border-2 border-[#0B0B0F] rounded-[28px] overflow-hidden shadow-[6px_6px_0_#1A73FF] flex flex-col">
-            <div className="px-4 py-2.5 bg-[#14141C] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-[#0D0D12] border-2 border-[#0B0B0F] rounded-[28px] overflow-hidden shadow-[6px_6px_0_#1A73FF] flex flex-col h-[576px]">
+            <div className="shrink-0 px-4 py-2.5 bg-[#14141C] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5">
                 {tabs.map((tab) => {
                   const hasErr = tab.id === "errors" && errors.length > 0;
@@ -1310,7 +1349,7 @@ export default function App() {
 
             {status && (
               <div
-                className={`px-4 py-2 text-xs font-bold flex items-center gap-2 border-b ${
+                className={`shrink-0 px-4 py-2 text-xs font-bold flex items-center gap-2 border-b ${
                   status.tone === "ok"
                     ? "bg-[#62E0C6]/15 text-[#7EF0D8] border-[#62E0C6]/25"
                     : "bg-[#FF5400]/20 text-[#FFA070] border-[#FF5400]/40"
@@ -1334,7 +1373,7 @@ export default function App() {
               </div>
             )}
 
-            <div className="dark-scroll flex-1 h-[520px] overflow-auto">
+            <div className="dark-scroll flex-1 min-h-0 overflow-auto">
               {activeTab === "result" &&
                 (output ? (
                   <pre className="p-5 text-[12.5px] font-mono leading-6 text-[#F2F4F8] whitespace-pre min-w-full w-fit">
@@ -1365,8 +1404,8 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="p-8 text-sm text-slate-400">
-                    {engine === "auto"
-                      ? "AST Tree is only exposed in Manual JS mode."
+                    {engine === "auto" && !["xml-to-xsd", "validate", "xsd-to-xml"].includes(modeId)
+                      ? "AST Tree is only exposed in Manual JS mode and shared XSD modes."
                       : "No AST generated yet. Run a conversion or validation first."}
                   </div>
                 ))}
@@ -1456,7 +1495,7 @@ export default function App() {
             </div>
 
             <p className="text-xs text-[#555B6E]">
-              Pure JavaScript engine runs 100% client-side with zero external parser libraries, paired with an optional Node.js service (<code>fast-xml-parser</code> + <code>js-yaml</code>).
+              Pure JavaScript engine runs 100% client-side with zero external parser libraries, paired with an optional Node.js service (<code>fast-xml-parser</code> + <code>js-yaml</code>, plus shared XSD inference &amp; validation).
               Press <code>Ctrl + Enter</code> anywhere to run manually and jump to diagnostics.
             </p>
           </div>

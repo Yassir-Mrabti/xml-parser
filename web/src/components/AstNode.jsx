@@ -1,7 +1,10 @@
 import { useState } from "react";
 
+const CHILD_BATCH = 50;
+
 export default function AstNode({ node, depth = 0 }) {
-  const [open, setOpen] = useState(depth < 3);
+  const [open, setOpen] = useState(depth < 1);
+  const [limit, setLimit] = useState(CHILD_BATCH);
 
   if (!node) return null;
 
@@ -56,6 +59,8 @@ export default function AstNode({ node, depth = 0 }) {
   // Document or Element node
   const isDoc = node.type === "Document";
   const label = isDoc ? "Document" : `<${node.tag}>`;
+  const visibleChildren = hasChildren ? node.children.slice(0, limit) : [];
+  const remaining = hasChildren ? node.children.length - visibleChildren.length : 0;
 
   return (
     <div className={depth === 0 ? "" : "pl-4 border-l border-slate-700/70 ml-2"}>
@@ -94,9 +99,18 @@ export default function AstNode({ node, depth = 0 }) {
 
       {hasChildren && open && (
         <div className="mt-0.5">
-          {node.children.map((child, idx) => (
+          {visibleChildren.map((child, idx) => (
             <AstNode key={`${child.type}-${idx}`} node={child} depth={depth + 1} />
           ))}
+          {remaining > 0 && (
+            <button
+              type="button"
+              onClick={() => setLimit((prev) => prev + CHILD_BATCH)}
+              className="ml-4 my-1 px-2 py-0.5 rounded border border-slate-700/70 bg-slate-800/80 hover:bg-slate-700/80 text-[11px] font-mono text-sky-300 cursor-pointer"
+            >
+              Show {Math.min(CHILD_BATCH, remaining)} more ({remaining} left)
+            </button>
+          )}
         </div>
       )}
     </div>

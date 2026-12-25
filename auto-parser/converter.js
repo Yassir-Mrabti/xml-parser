@@ -1,5 +1,11 @@
 import { XMLParser, XMLBuilder, XMLValidator } from "fast-xml-parser";
-import * as yaml from "js-yaml";    
+import * as yaml from "js-yaml";
+import {
+  xmlToXsd,
+  validateXmlWithXsd,
+  xsdToSampleXml,
+  formatXml,
+} from "../manual-parser/index.js";
 
 function createParserError(name, message, line, col) {
   const err = new Error(message);
@@ -96,13 +102,14 @@ function buildXml(
   return xml;
 }
 
-export function convertAuto(modeId, input, options = {}) {
+export function convertAuto(modeId, input, options = {}, xsdInput = "") {
   const {
     pretty = true,
     indent = 2,
     includeDeclaration = true,
     includeComments = true,
     keepWhitespace = false,
+    includeOptional = true,
     rootName = "root",
   } = options;
 
@@ -203,8 +210,74 @@ export function convertAuto(modeId, input, options = {}) {
     };
   }
 
+  if (modeId === "xml-to-xsd") {
+    const prefix = options.xsdPrefix || "xs";
+    const res = xmlToXsd(input, { prefix, pretty, indent });
+    return {
+      output: res.xsd,
+      tokens: res.tokens,
+      ast: res.ast,
+      astLabel: "Source XML AST",
+      errors: [],
+      isError: false,
+      durationMs: Number((performance.now() - start).toFixed(3)),
+      engine: "shared (manual-parser via Node)",
+      statusText: `OK — XSD inferred via shared engine (${prefix}:)`,
+    };
+  }
+
+  if (modeId === "validate") {
+    const res = validateXmlWithXsd(input, xsdInput);
+    const formattedErrors = res.errors.map((e) => ({
+      source: "XsdValidationError",
+      target: "xml",
+      message: e.message,
+      path: e.path,
+      line: e.line,
+      col: e.col,
+    }));
+    return {
+      output: JSON.stringify(
+        { valid: res.valid, errorCount: res.errors.length, errors: res.errors },
+        null,
+        2
+      ),
+      tokens: res.xmlTokens,
+      ast: res.xmlAst,
+      astLabel: "Validated XML AST",
+      errors: formattedErrors,
+      isError: !res.valid,
+      durationMs: Number((performance.now() - start).toFixed(3)),
+      engine: "shared (manual-parser via Node)",
+      statusText: res.valid
+        ? "VALID — XML matches XSD (shared engine)"
+        : `INVALID — ${res.errors.length} schema error(s) (shared engine)`,
+    };
+  }
+
+  if (modeId === "xsd-to-xml") {
+    const res = xsdToSampleXml(input, { includeOptional, pretty, indent });
+    let sampleTokens = [];
+    try {
+      sampleTokens = formatXml(res.xml, { pretty, indent }).tokens || [];
+    } catch {
+      sampleTokens = [];
+    }
+    return {
+      output: res.xml,
+      tokens: sampleTokens,
+      ast: res.sampleAst,
+      astLabel: "Generated Sample XML AST",
+      errors: [],
+      isError: false,
+      durationMs: Number((performance.now() - start).toFixed(3)),
+      engine: "shared (manual-parser via Node)",
+      statusText: "OK — sample XML generated via shared engine",
+    };
+  }
+
   throw createParserError(
     "UnsupportedModeError",
-    `Mode "${modeId}" requires full XSD support (not available in pure JS npm libraries). Switch to Manual JS.`
+    `Mode "${modeId}" is only available in Manual JS.`
   );
 }
