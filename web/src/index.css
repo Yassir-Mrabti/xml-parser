@@ -20,32 +20,122 @@
   background-size: 20px 20px;
 }
 
-.dark-scroll::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+/* Global page scrollbar (matches #ECEEF4 studio canvas) */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
 }
-.dark-scroll::-webkit-scrollbar-track {
-  background: #0d0d12;
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
-.dark-scroll::-webkit-scrollbar-thumb {
-  background: #2b2b36;
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: #b7becd;
   border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
-.dark-scroll::-webkit-scrollbar-thumb:hover {
-  background: #3f3f50;
+::-webkit-scrollbar-thumb:hover {
+  background-color: #0b0b0f;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
-.light-scroll::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+/* Dark Output / Tokens / AST scrollbar */
+.dark-scroll {
+  color-scheme: dark;
 }
-.light-scroll::-webkit-scrollbar-track {
-  background: #f8f9fc;
+.dark-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
 }
-.light-scroll::-webkit-scrollbar-thumb {
-  background: #c9cfdc;
+.dark-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.dark-scroll::-webkit-scrollbar-track {
+  background: #171822;
   border-radius: 9999px;
 }
-.light-scroll::-webkit-scrollbar-thumb:hover {
-  background: #9fa8bc;
+.dark-scroll::-webkit-scrollbar-track:horizontal {
+  margin-inline: 14px;
 }
+.dark-scroll::-webkit-scrollbar-track:vertical {
+  margin-block: 10px;
+}
+.dark-scroll::-webkit-scrollbar-thumb {
+  background-color: #c6ff00;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.dark-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #62e0c6;
+}
+.dark-scroll::-webkit-scrollbar-thumb:active {
+  background-color: #ff5400;
+}
+.dark-scroll::-webkit-scrollbar-corner {
+  background: #0d0d12;
+}
+
+/* Light Code Editor scrollbar */
+.light-scroll {
+  color-scheme: light;
+}
+.light-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.light-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.light-scroll::-webkit-scrollbar-track {
+  background: #ffffff;
+}
+.light-scroll::-webkit-scrollbar-track:horizontal {
+  margin-inline: 14px;
+}
+.light-scroll::-webkit-scrollbar-track:vertical {
+  margin-block: 10px;
+}
+.light-scroll::-webkit-scrollbar-thumb {
+  background-color: #c2c9d6;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.light-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #1a73ff;
+}
+.light-scroll::-webkit-scrollbar-thumb:active {
+  background-color: #0b0b0f;
+}
+.light-scroll::-webkit-scrollbar-corner {
+  background: #ffffff;
+}
+
+/* Firefox fallback (kept separate so Chromium keeps ::-webkit-scrollbar pills) */
+@supports not selector(::-webkit-scrollbar) {
+  .dark-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #5b6680 #171822;
+  }
+  .light-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #c2c9d6 #ffffff;
+  }
+}
+
+.dark-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #c6ff00 #171822;
+  }

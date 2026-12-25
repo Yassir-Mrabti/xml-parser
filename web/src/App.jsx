@@ -15,9 +15,10 @@ import {
 import TokensTable from "./components/TokensTable.jsx";
 import AstNode from "./components/AstNode.jsx";
 import CodeEditor from "./components/CodeEditor.jsx";
+import CustomSelect from "./components/CustomSelect.jsx";
 
 const SAMPLE_XML = `<?xml version="1.0" encoding="UTF-8"?>
-<!-- Master WISD sample -->
+<!-- Sample document -->
 <users>
   <user id="1" role="admin">Yassir</user>
   <user id="2" rule="a > b">Sara &amp; Ali</user>
@@ -124,6 +125,27 @@ const SWAP_MAP = {
   "xml-to-xsd": "xsd-to-xml",
   "xsd-to-xml": "xml-to-xsd",
 };
+
+const AUTO_API_URL = "http://localhost:3001";
+const AUTO_MODES = new Set([
+  "xml-to-json",
+  "json-to-xml",
+  "xml-to-yaml",
+  "yaml-to-xml",
+  "format-xml",
+]);
+
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function getFileExtension(filename) {
+  const idx = filename.lastIndexOf(".");
+  return idx === -1 ? "" : filename.slice(idx).toLowerCase();
+}
+
+function hasBinaryChars(text) {
+  // Flags null bytes and binary control chars while allowing \t, \n, \r
+  return /[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(text);
+}
 
 function getOutputMeta(modeId) {
   switch (modeId) {
@@ -362,18 +384,6 @@ function PixelDots({ className = "" }) {
   );
 }
 
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
-
-function getFileExtension(filename) {
-  const idx = filename.lastIndexOf(".");
-  return idx === -1 ? "" : filename.slice(idx).toLowerCase();
-}
-
-function hasBinaryChars(text) {
-  // Flags null bytes and binary control chars while allowing \t, \n, \r
-  return /[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(text);
-}
-
 export default function App() {
   const [modeId, setModeId] = useState("xml-to-json");
   const [input, setInput] = useState(SAMPLE_XML);
@@ -390,9 +400,15 @@ export default function App() {
   const [copied, setCopied] = useState(false);
 
   const [autoConvert, setAutoConvert] = useState(true);
+  const [engine, setEngine] = useState("manual"); // "manual" | "auto"
+  const [autoServerOnline, setAutoServerOnline] = useState(null);
+  const [shortcutPulse, setShortcutPulse] = useState(false);
+
   const isTypingRef = useRef(false);
   const fileInputRef = useRef(null);
   const xsdFileInputRef = useRef(null);
+  const pulseTimerRef = useRef(null);
+  const handleRunRef = useRef(null);
 
   const [options, setOptions] = useState({
     pretty: true,
@@ -414,6 +430,15 @@ export default function App() {
   const xsdErrorLines = errors
     .filter((e) => e.target === "xsd" && e.line !== undefined)
     .map((e) => e.line);
+
+  function clearOutput() {
+    setCopied(false);
+    setOutput("");
+    setTokens([]);
+    setAst(null);
+    setErrors([]);
+    setStatus(null);
+  }
 
   function applyResult(res, { switchTab = false } = {}) {
     setCopied(false);
@@ -439,18 +464,213 @@ export default function App() {
     }
   }
 
+  function runManualTimed(mode, text, xsd, opts) {
+    const start = performance.now();
+    const res = computeConversion(mode, text, xsd, opts);
+    const ms = Number((performance.now() - start).toFixed(3));
+    if (!res.empty && res.status) {
+      res.status = { ...res.status, text: `${res.status.text} · ${ms} ms` };
+    }
+    return res;
+  }
+
+  async function runAutoEngine(mode, text, opts, { switchTab = false, signal } = {}) {
+    if (text.trim() === "") {
+      applyResult({ empty: true });
+      return;
+    }
+
+    if (!AUTO_MODES.has(mode)) {
+      applyResult(
+        {
+          output: "",
+          tokens: [],
+          ast: null,
+          astLabel: "AST unavailable in Auto mode",
+          errors: [
+            {
+              source: "UnsupportedModeError",
+              target: "xml",
+              message: `Mode "${mode}" requires full XSD engine. Switch back to Manual JS.`,
+            },
+          ],
+          status: { tone: "error", text: "XSD modes require Manual JS engine" },
+          isError: true,
+        },
+        { switchTab }
+      );
+      return;
+    }
+
+    try {
+      const response = await fetch(`${AUTO_API_URL}/api/convert`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modeId: mode, input: text, options: opts }),
+        signal,
+      });
+
+      const data = await response.json();
+      setAutoServerOnline(true);
+
+      if (data.empty) {
+        applyResult({ empty: true });
+        return;
+      }
+
+      if (!response.ok || !data.ok) {
+        const err = data.error || {};
+        applyResult(
+          {
+            output: "",
+            tokens: [],
+            ast: null,
+            astLabel: "AST unavailable in Auto mode",
+            errors: [
+              {
+                source: err.source || "Error",
+                target: "xml",
+                message: err.message || "Auto-parser request failed.",
+                line: err.line,
+                col: err.col,
+              },
+            ],
+            status: { tone: "error", text: err.source || "Auto-parser error" },
+            isError: true,
+          },
+          { switchTab }
+        );
+        return;
+      }
+
+      applyResult(
+        {
+          output: data.output,
+          tokens: [],
+          ast: null,
+          astLabel: "AST unavailable in Auto mode",
+          errors: [],
+          status: {
+            tone: "ok",
+            text: `${data.statusText} · ${data.durationMs} ms`,
+          },
+          isError: false,
+        },
+        { switchTab }
+      );
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      setAutoServerOnline(false);
+      applyResult(
+        {
+          output: "",
+          tokens: [],
+          ast: null,
+          astLabel: "Parsed AST",
+          errors: [
+            {
+              source: "ServerOfflineError",
+              target: "xml",
+              message:
+                "Could not reach auto-parser at http://localhost:3001. Run: cd auto-parser && npm start",
+            },
+          ],
+          status: { tone: "error", text: "auto-parser server offline" },
+          isError: true,
+        },
+        { switchTab }
+      );
+    }
+  }
+
+  function handleRun() {
+    isTypingRef.current = false;
+    if (engine === "auto") {
+      runAutoEngine(modeId, input, options, { switchTab: true });
+    } else {
+      const res = runManualTimed(modeId, input, xsdInput, options);
+      applyResult(res, { switchTab: true });
+    }
+    setShortcutPulse(true);
+    clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = setTimeout(() => setShortcutPulse(false), 600);
+  }
+
+  // Health check for auto-parser backend
+  useEffect(() => {
+    let cancelled = false;
+    async function checkHealth() {
+      try {
+        const res = await fetch(`${AUTO_API_URL}/api/health`);
+        if (!cancelled) setAutoServerOnline(res.ok);
+      } catch {
+        if (!cancelled) setAutoServerOnline(false);
+      }
+    }
+    checkHealth();
+    return () => {
+      cancelled = true;
+    };
+  }, [engine]);
+
+  // Global Ctrl+Enter / Cmd+Enter shortcut
+  useEffect(() => {
+    handleRunRef.current = handleRun;
+  });
+
+  useEffect(() => {
+    function onGlobalKeyDown(e) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key === "Enter" &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !e.repeat
+      ) {
+        e.preventDefault();
+        handleRunRef.current?.();
+      }
+    }
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onGlobalKeyDown);
+      clearTimeout(pulseTimerRef.current);
+    };
+  }, []);
+
+  // Live auto-conversion (switches between Manual JS and Auto Node backend)
   useEffect(() => {
     if (!autoConvert) return;
 
+    const controller = new AbortController();
     const delay = isTypingRef.current ? 200 : 0;
+
     const timer = setTimeout(() => {
       isTypingRef.current = false;
-      const res = computeConversion(modeId, input, xsdInput, options);
-      applyResult(res, { switchTab: false });
+      if (engine === "auto") {
+        runAutoEngine(modeId, input, options, {
+          switchTab: false,
+          signal: controller.signal,
+        });
+      } else {
+        const res = runManualTimed(modeId, input, xsdInput, options);
+        applyResult(res, { switchTab: false });
+      }
     }, delay);
 
-    return () => clearTimeout(timer);
-  }, [autoConvert, modeId, input, xsdInput, options]);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [autoConvert, engine, modeId, input, xsdInput, options]);
+
+  function handleSelectEngine(nextEngine) {
+    if (nextEngine === engine) return;
+    isTypingRef.current = false;
+    setEngine(nextEngine);
+    setActiveTab("result");
+    if (!autoConvert) clearOutput();
+  }
 
   function handleSelectMode(nextId) {
     const next = MODES.find((m) => m.id === nextId);
@@ -460,14 +680,7 @@ export default function App() {
     setInput(next.sample);
     if (nextId === "validate") setXsdInput(SAMPLE_XSD);
     setActiveTab("result");
-    if (!autoConvert) {
-      setCopied(false);
-      setOutput("");
-      setTokens([]);
-      setAst(null);
-      setErrors([]);
-      setStatus(null);
-    }
+    if (!autoConvert) clearOutput();
   }
 
   function handleSwap() {
@@ -477,22 +690,10 @@ export default function App() {
     setModeId(nextId);
     setInput(output);
     setActiveTab("result");
-    if (!autoConvert) {
-      setOutput("");
-      setTokens([]);
-      setAst(null);
-      setErrors([]);
-      setStatus(null);
-    }
+    if (!autoConvert) clearOutput();
   }
 
-  function handleRun() {
-    isTypingRef.current = false;
-    const res = computeConversion(modeId, input, xsdInput, options);
-    applyResult(res, { switchTab: true });
-  }
-
- function showFileError(message, target = "main") {
+  function showFileError(message, target = "main") {
     setCopied(false);
     setOutput("");
     setTokens([]);
@@ -559,9 +760,12 @@ export default function App() {
       if (target === "xsd") setXsdInput(text);
       else setInput(text);
 
-      // Run immediately and switch to Errors tab if content isn't valid XML/JSON/YAML/XSD
-      const res = computeConversion(modeId, nextInput, nextXsd, options);
-      applyResult(res, { switchTab: true });
+      if (engine === "auto") {
+        runAutoEngine(modeId, nextInput, options, { switchTab: true });
+      } else {
+        const res = runManualTimed(modeId, nextInput, nextXsd, options);
+        applyResult(res, { switchTab: true });
+      }
     };
     reader.readAsText(file);
   }
@@ -597,26 +801,14 @@ export default function App() {
 
   function handleClear() {
     isTypingRef.current = false;
-    setCopied(false);
     setInput("");
     if (modeId === "validate") setXsdInput("");
-    setOutput("");
-    setTokens([]);
-    setAst(null);
-    setErrors([]);
-    setStatus(null);
+    clearOutput();
   }
 
   function updateOption(key, value) {
     isTypingRef.current = false;
     setOptions((prev) => ({ ...prev, [key]: value }));
-  }
-
-  function handleEditorKeyDown(e) {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      handleRun();
-    }
   }
 
   const tabs = [
@@ -639,9 +831,9 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#ECEEF4] canvas-dots text-[#0B0B0F] pb-10">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-4 space-y-4">
-        {/* TOP NAV: Brand + Black Pill Navbar + Pure JS Badge */}
+        {/* TOP NAV: Brand + Black Pill Navbar + Engine Status Badge */}
         <header className="flex flex-wrap items-center justify-between gap-3">
-          {/* Playful orange brand mark (Uno-inspired) */}
+          {/* Playful orange brand mark */}
           <div className="flex items-center gap-2.5 bg-white border-2 border-[#0B0B0F] rounded-full pl-2 pr-4 py-1.5 shadow-[4px_4px_0_#0B0B0F]">
             <div className="w-8 h-8 rounded-full bg-[#FF5400] flex items-center justify-center text-white font-extrabold text-xs tracking-tighter">
               &lt;/&gt;
@@ -690,12 +882,18 @@ export default function App() {
 
           {/* Right Black Pill Status */}
           <div className="hidden sm:flex items-center gap-2 bg-[#0B0B0F] text-white rounded-full px-4 py-2 text-xs font-bold shadow-[4px_4px_0_#62E0C6]">
-            <span className="w-2 h-2 rounded-full bg-[#C6FF00] animate-pulse" />
-            <span>Pure JS · 0 Parsers</span>
+            <span
+              className={`w-2 h-2 rounded-full ${
+                engine === "auto" ? "bg-[#1A73FF]" : "bg-[#C6FF00]"
+              } animate-pulse`}
+            />
+            <span>
+              {engine === "manual" ? "Pure JS · 0 Parsers" : "Node.js · Libraries"}
+            </span>
           </div>
         </header>
 
-        {/* COMPACT BENTO STRIP (Electric Blue + Tilted Stickers + Dark Action Card) */}
+        {/* COMPACT BENTO STRIP */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
           {/* Electric Blue Bento Block */}
           <div className="lg:col-span-5 relative overflow-hidden bg-[#1A73FF] text-white border-2 border-[#0B0B0F] rounded-[28px] px-6 py-4 shadow-[5px_5px_0_#0B0B0F] flex flex-col justify-between gap-3">
@@ -712,10 +910,13 @@ export default function App() {
               <span className="px-2.5 py-0.5 rounded-full bg-white text-[#0B0B0F]">@attr</span>
               <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/40">#text</span>
               <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/40">#content</span>
+              <span className="px-2.5 py-0.5 rounded-full bg-[#0B0B0F] text-[#C6FF00]">
+                {engine === "manual" ? "Manual Engine" : "Node API"}
+              </span>
             </div>
           </div>
 
-          {/* Playful Tilted Metric Stickers (Uno-inspired) */}
+          {/* Playful Tilted Metric Stickers */}
           <div className="lg:col-span-3 grid grid-cols-3 gap-2.5 items-center py-1">
             <div className="bg-[#C6FF00] border-2 border-[#0B0B0F] rounded-[22px] p-3 text-center shadow-[4px_4px_0_#0B0B0F] -rotate-2 hover:rotate-0 transition-transform">
               <div className="text-xl font-extrabold leading-none">
@@ -774,9 +975,48 @@ export default function App() {
                 </span>
               </label>
 
-              <span className="text-[10px] font-mono text-slate-400 hidden sm:inline">
-                Ctrl+Enter
-              </span>
+              <button
+                type="button"
+                onClick={handleRun}
+                title="Run conversion / validation (Ctrl+Enter)"
+                className={`hidden sm:inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[10px] border transition ${
+                  shortcutPulse
+                    ? "bg-[#C6FF00] text-[#0B0B0F] border-[#C6FF00] font-bold"
+                    : "bg-white/5 text-slate-300 border-white/20 hover:bg-white/15"
+                }`}
+              >
+                {shortcutPulse ? "Ran ✓" : "Ctrl+Enter"}
+              </button>
+            </div>
+
+            <div className="inline-flex items-center p-1 rounded-full bg-white/10 border border-white/15 w-fit">
+              <button
+                type="button"
+                onClick={() => handleSelectEngine("manual")}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                  engine === "manual"
+                    ? "bg-[#C6FF00] text-[#0B0B0F]"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                Manual JS
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectEngine("auto")}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 transition ${
+                  engine === "auto"
+                    ? "bg-[#1A73FF] text-white"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    autoServerOnline ? "bg-[#C6FF00]" : "bg-[#FF5400]"
+                  }`}
+                />
+                Auto (Node)
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -807,7 +1047,6 @@ export default function App() {
 
         {/* MODE SELECTOR + OPTIONS BAR */}
         <section className="bg-white border-2 border-[#0B0B0F] rounded-[24px] px-4 py-3 shadow-[4px_4px_0_#0B0B0F] flex flex-wrap items-center justify-between gap-3">
-          {/* All 8 modes in one click */}
           <div className="flex flex-wrap items-center gap-1.5">
             {MODES.map((m) => {
               const isActive = modeId === m.id;
@@ -828,7 +1067,6 @@ export default function App() {
             })}
           </div>
 
-          {/* Contextual Options */}
           <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-[#2E323D] pl-1">
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
@@ -905,17 +1143,18 @@ export default function App() {
             )}
 
             {modeId === "xml-to-xsd" && (
-              <label className="flex items-center gap-1.5">
-                Prefix:
-                <select
+              <div className="flex items-center gap-1.5">
+                <span>Prefix:</span>
+                <CustomSelect
+                  ariaLabel="XSD namespace prefix"
                   value={options.xsdPrefix}
-                  onChange={(e) => updateOption("xsdPrefix", e.target.value)}
-                  className="px-2.5 py-1 rounded-full border-2 border-[#0B0B0F]/20 focus:border-[#1A73FF] focus:outline-none font-mono text-xs bg-[#F5F6FA]"
-                >
-                  <option value="xs">xs</option>
-                  <option value="xsd">xsd</option>
-                </select>
-              </label>
+                  onChange={(val) => updateOption("xsdPrefix", val)}
+                  options={[
+                    { value: "xs", label: "xs", hint: "W3C" },
+                    { value: "xsd", label: "xsd", hint: "SOAP" },
+                  ]}
+                />
+              </div>
             )}
           </div>
         </section>
@@ -923,7 +1162,7 @@ export default function App() {
         {/* WORKSPACE: White Editor Card (Left) + Obsidian Output Card (Right) */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
           {/* Input Column */}
-          <div className="flex flex-col gap-4" onKeyDown={handleEditorKeyDown}>
+          <div className="flex flex-col gap-4">
             <div className="bg-white border-2 border-[#0B0B0F] rounded-[28px] overflow-hidden shadow-[6px_6px_0_#0B0B0F] flex flex-col">
               <div className="px-4 py-2.5 bg-[#F5F6FA] border-b-2 border-[#0B0B0F] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1017,9 +1256,8 @@ export default function App() {
             )}
           </div>
 
-          {/* Obsidian Output Column with Iconic Electric Blue Pop Shadow */}
+          {/* Obsidian Output Column */}
           <div className="bg-[#0D0D12] border-2 border-[#0B0B0F] rounded-[28px] overflow-hidden shadow-[6px_6px_0_#1A73FF] flex flex-col">
-            {/* Tabs & Export Controls */}
             <div className="px-4 py-2.5 bg-[#14141C] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5">
                 {tabs.map((tab) => {
@@ -1070,7 +1308,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Status Strip */}
             {status && (
               <div
                 className={`px-4 py-2 text-xs font-bold flex items-center gap-2 border-b ${
@@ -1080,6 +1317,15 @@ export default function App() {
                 }`}
               >
                 <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
+                    engine === "auto"
+                      ? "bg-[#1A73FF] text-white"
+                      : "bg-[#C6FF00] text-[#0B0B0F]"
+                  }`}
+                >
+                  {engine === "auto" ? "AUTO" : "MANUAL"}
+                </span>
+                <span
                   className={`w-2 h-2 rounded-full ${
                     status.tone === "ok" ? "bg-[#62E0C6]" : "bg-[#FF5400]"
                   }`}
@@ -1088,11 +1334,10 @@ export default function App() {
               </div>
             )}
 
-            {/* Tab Content */}
             <div className="dark-scroll flex-1 h-[520px] overflow-auto">
               {activeTab === "result" &&
                 (output ? (
-                  <pre className="p-5 text-[12.5px] font-mono leading-6 text-[#F2F4F8] whitespace-pre overflow-x-auto">
+                  <pre className="p-5 text-[12.5px] font-mono leading-6 text-[#F2F4F8] whitespace-pre min-w-full w-fit">
                     {output}
                   </pre>
                 ) : (
@@ -1120,7 +1365,9 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="p-8 text-sm text-slate-400">
-                    No AST generated yet. Run a conversion or validation first.
+                    {engine === "auto"
+                      ? "AST Tree is only exposed in Manual JS mode."
+                      : "No AST generated yet. Run a conversion or validation first."}
                   </div>
                 ))}
 
@@ -1161,7 +1408,7 @@ export default function App() {
         </section>
       </div>
 
-      {/* ENGINE SPECS MODAL (from "Specs" in black pill nav) */}
+      {/* ENGINE SPECS MODAL */}
       {showSpecs && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
@@ -1204,13 +1451,13 @@ export default function App() {
                 </div>
                 <div>XML ↔ JSON / YAML conversion</div>
                 <div>XSD inference, sample gen &amp; validation</div>
-                <div>Exact line &amp; column error diagnostics</div>
+                <div>Manual JS vs Node.js library engines</div>
               </div>
             </div>
 
             <p className="text-xs text-[#555B6E]">
-              Built from scratch in pure JavaScript with zero external parser libraries — runs 100% client-side.
-              Press <code>Ctrl + Enter</code> inside the editor to run manually and jump to diagnostics.
+              Pure JavaScript engine runs 100% client-side with zero external parser libraries, paired with an optional Node.js service (<code>fast-xml-parser</code> + <code>js-yaml</code>).
+              Press <code>Ctrl + Enter</code> anywhere to run manually and jump to diagnostics.
             </p>
           </div>
         </div>
