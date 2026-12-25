@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import {
   xmlToJson,
   jsonToXml,
@@ -16,6 +16,7 @@ import TokensTable from "./components/TokensTable.jsx";
 import AstNode from "./components/AstNode.jsx";
 import CodeEditor from "./components/CodeEditor.jsx";
 import CustomSelect from "./components/CustomSelect.jsx";
+import UploadProgressModal from "./components/UploadProgressModal.jsx";
 
 const SAMPLE_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <!-- Sample document -->
@@ -426,6 +427,15 @@ export default function App() {
   const pulseTimerRef = useRef(null);
   const handleRunRef = useRef(null);
 
+  const pendingUploadFinishRef = useRef(false);
+  const uploadCloseTimerRef = useRef(null);
+
+  const [upload, setUpload] = useState({
+    open: false,
+    fileName: "",
+    progress: 0,
+    status: "uploading",
+  });
   const [options, setOptions] = useState({
     pretty: true,
     includeDeclaration: true,
@@ -609,6 +619,21 @@ export default function App() {
     }
   }
 
+  //
+  function finishUploadModal() {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setUpload((prev) =>
+          prev.open ? { ...prev, progress: 100, status: "done" } : prev
+        );
+        clearTimeout(uploadCloseTimerRef.current);
+        uploadCloseTimerRef.current = setTimeout(() => {
+          setUpload((prev) => ({ ...prev, open: false }));
+        }, 600);
+      });
+    });
+  }
+  //
   function handleRun() {
     isTypingRef.current = false;
     if (engine === "auto") {
@@ -674,10 +699,10 @@ export default function App() {
     const controller = new AbortController();
     const delay = isTypingRef.current ? 200 : 0;
 
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       isTypingRef.current = false;
       if (engine === "auto") {
-        runAutoEngine(modeId, input, options, {
+        await runAutoEngine(modeId, input, options, {
           switchTab: false,
           signal: controller.signal,
           xsdText: xsdInput,
@@ -685,6 +710,11 @@ export default function App() {
       } else {
         const res = runManualTimed(modeId, input, xsdInput, options);
         applyResult(res, { switchTab: false });
+      }
+
+      if (!controller.signal.aborted && pendingUploadFinishRef.current) {
+        pendingUploadFinishRef.current = false;
+        finishUploadModal();
       }
     }, delay);
 
@@ -746,68 +776,92 @@ export default function App() {
   }
 
   function handleFileUpload(e, target = "main") {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+      const file = e.target.files?.[0];
+      if (!file) return;
 
-    const allowedExts =
-      target === "xsd"
-        ? [".xsd", ".xml"]
-        : currentMode.accept.split(",").map((ext) => ext.trim().toLowerCase());
+      const accepted = (target === "xsd" ? ".xsd,.xml" : currentMode.accept)
+        .split(",")
+        .map((s) => s.trim().toLowerCase());
+      const ext = getFileExtension(file.name);
 
-    const ext = getFileExtension(file.name);
-    if (!allowedExts.includes(ext)) {
-      showFileError(
-        `Invalid file "${file.name}". Expected ${allowedExts.join(" or ")} for ${
-          target === "xsd" ? "XSD Schema Contract" : currentMode.label
-        }.`,
-        target
-      );
-      return;
-    }
-
-    if (file.size > MAX_UPLOAD_BYTES) {
-      showFileError(
-        `File "${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(2)} MB). Max allowed is 5 MB.`,
-        target
-      );
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onerror = () => {
-      showFileError(`Failed to read file "${file.name}".`, target);
-    };
-    reader.onload = () => {
-      const text = String(reader.result ?? "");
-
-      if (hasBinaryChars(text)) {
+      if (!accepted.includes(ext)) {
         showFileError(
-          `File "${file.name}" appears to be binary or corrupted, not valid UTF-8 text.`,
+          `Unsupported file extension "${ext || "none"}". Expected: ${accepted.join(", ")}.`,
           target
         );
+        e.target.value = "";
         return;
       }
 
-      isTypingRef.current = false;
-      const nextInput = target === "xsd" ? input : text;
-      const nextXsd = target === "xsd" ? text : xsdInput;
-
-      if (target === "xsd") setXsdInput(text);
-      else setInput(text);
-
-      if (engine === "auto") {
-        runAutoEngine(modeId, nextInput, options, {
-          switchTab: true,
-          xsdText: nextXsd,
-        });
-      } else {
-        const res = runManualTimed(modeId, nextInput, nextXsd, options);
-        applyResult(res, { switchTab: true });
+      if (file.size > MAX_UPLOAD_BYTES) {
+        showFileError(
+          `File is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max allowed: ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.`,
+          target
+        );
+        e.target.value = "";
+        return;
       }
-    };
-    reader.readAsText(file);
-  }
+
+      clearTimeout(uploadCloseTimerRef.current);
+      pendingUploadFinishRef.current = false;
+      setUpload({ open: true, fileName: file.name, progress: 0, status: "uploading" });
+
+      const reader = new FileReader();
+
+      reader.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          setUpload((prev) => ({
+            ...prev,
+            progress: Math.round((ev.loaded / ev.total) * 60),
+          }));
+        }
+      };
+
+      reader.onload = () => {
+        setUpload((prev) => ({ ...prev, progress: 80, status: "parsing" }));
+        setTimeout(() => {
+          try {
+            const text = String(reader.result ?? "");
+
+            if (hasBinaryChars(text)) {
+              setUpload((prev) => ({ ...prev, open: false }));
+              showFileError(
+                "Binary or invalid control characters detected. Please upload a plain text file.",
+                target
+              );
+              return;
+            }
+
+            const prevText = target === "xsd" ? xsdInput : input;
+            const isSameContent = prevText === text;
+
+            isTypingRef.current = false;
+            if (target === "xsd") {
+              setXsdInput(text);
+            } else {
+              setInput(text);
+            }
+
+            if (autoConvert && !isSameContent) {
+              pendingUploadFinishRef.current = true;
+            } else {
+              finishUploadModal();
+            }
+          } catch {
+            pendingUploadFinishRef.current = false;
+            setUpload((prev) => ({ ...prev, status: "error" }));
+          }
+        }, 260);
+      };
+
+      reader.onerror = () => {
+        pendingUploadFinishRef.current = false;
+        setUpload((prev) => ({ ...prev, status: "error" }));
+      };
+
+      reader.readAsText(file);
+      e.target.value = "";
+    }
 
   function handleDownload() {
     if (!output) return;
@@ -1501,6 +1555,10 @@ export default function App() {
           </div>
         </div>
       )}
+      <UploadProgressModal
+        {...upload}
+        onClose={() => setUpload((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }
