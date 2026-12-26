@@ -1,11 +1,11 @@
-  # XML Parser Lab (`parse.lab`)
+# XML Parser Lab (`parse.lab`)
 
 ![JavaScript](https://img.shields.io/badge/Engine-Pure%20JavaScript-F7DF1E?logo=javascript&logoColor=0B0B0F)
 ![React](https://img.shields.io/badge/UI-React%20%2B%20Vite-1A73FF?logo=react&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Style-Tailwind%20CSS-06B6D4?logo=tailwindcss&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Optional%20API-Node.js%20%28fast--xml--parser%20%2B%20js--yaml%29-339933?logo=node.js&logoColor=white)
 
-Interactive web laboratory for **XML tokenization, AST parsing, format conversion (JSON / YAML), formatting, XSD schema inference, sample generation, and contract validation**, built with a dual-engine architecture comparing a zero-dependency pure JavaScript engine against an optional Node.js library backend.
+Interactive web laboratory for **XML tokenization, AST parsing, format conversion (JSON / YAML), formatting, XSD schema inference, sample generation, and contract validation**, built with a dual-engine architecture comparing a zero-dependency pure JavaScript engine (`manual-parser`) against an optional Node.js library backend (`auto-parser`).
 
 ---
 
@@ -23,9 +23,9 @@ Interactive web laboratory for **XML tokenization, AST parsing, format conversio
 
 ## Objectives & Relation to Interoperability and Data Exchange
 
-Modern distributed systems exchange structured data across heterogeneous platforms using XML, JSON, YAML, and formal schema contracts (XSD). **XML Parser Lab** turns the core theoretical concepts of the *Interoperability and Data Exchange* module into an inspectable, hands-on workbench:
+Modern distributed systems exchange structured data across heterogeneous platforms using XML, JSON, YAML, and formal schema contracts (XSD). **XML Parser Lab** turns the core concepts of the *Interoperability and Data Exchange* module into an inspectable, hands-on workbench:
 
-- **Format interoperability:** Bidirectional conversion between XML, JSON, and YAML with deterministic, lossless conventions for attributes, text nodes, and ordered mixed content.
+- **Format interoperability:** Bidirectional conversion between XML, JSON, and YAML with deterministic conventions for attributes, text nodes, and ordered mixed content.
 - **Contract-driven exchange:** Automatic XSD inference (`xs:` / `xsd:` for W3C and SOAP styles), contract validation against XSD rules (`simpleType`, `complexType`, restrictions, enumerations, patterns, ranges, required/optional attributes), and sample XML generation from schemas.
 - **From-scratch parsing vs. library ecosystems:** Side-by-side comparison between a hand-written lexer/stack parser (zero external parser dependencies) and established Node.js libraries (`fast-xml-parser` and `js-yaml`).
 - **Actionable diagnostics:** Exact line/column locations and XSD paths for syntax, schema, and validation errors.
@@ -52,14 +52,13 @@ Input (XML / JSON / YAML / XSD)
 
 ### Engine Comparison
 
-| Feature | Manual JS (`manual`) | Auto (`auto` — Node.js API) |
+| Feature | Manual JS (`manual-parser`) | Auto (`auto-parser` — Node.js API) |
 | :--- | :--- | :--- |
 | **Execution** | 100% client-side in the browser | Local backend at `http://localhost:3001` |
-| **Parser Stack** | Pure JS custom engine (0 parser libs via `@engine/index.js`) | `fast-xml-parser` & `js-yaml` + shared XSD engine |
+| **Parser Stack** | Pure JS custom engine (0 parser libs, imported via `@engine/index.js`) | `fast-xml-parser` & `js-yaml` + shared XSD engine |
 | **Supported Modes** | All 8 modes | All 8 modes |
-| **Tokens & AST Inspection** | Enabled (including generated XML tokens for `JSON → XML`, `YAML → XML`, and `XSD → XML`) | Disabled in UI (cleared to `0` / empty so inspection stays isolated to Manual JS) |
+| **Tokens & AST Inspection** | Enabled (including generated XML tokens for `JSON → XML`, `YAML → XML`, and `XSD → XML`) | Cleared to `0` / empty so inspection stays isolated to Manual JS |
 | **Timing & Health Check** | Client-side timing via `performance.now()` | Server `durationMs` + live `/api/health` indicator |
-| **Concurrency Safety** | Synchronous execution | In-flight requests aborted via `AbortController` on engine switch or manual re-run |
 
 ---
 
@@ -115,7 +114,7 @@ Example mixed content representation in JSON:
 
 ---
 
-## Interactive Controls & Options
+## Interactive Controls & UI Features
 
 - **Live auto-convert:** Converts automatically as you type (200 ms debounce while typing; immediate on upload, option change, mode switch, or engine switch).
 - **Manual run shortcut:** Press `Ctrl + Enter` (or `Cmd + Enter`) anywhere to execute immediately and jump to the `Result` or `Errors` tab.
@@ -128,29 +127,10 @@ Example mixed content representation in JSON:
   - `Optional fields` — Include optional elements/attributes in generated sample XML (`XSD → XML`)
   - `Root:` — Fallback wrapper element name (default `root`) when JSON/YAML input has multiple top-level keys, an array, or a scalar
   - `Prefix:` — Namespace prefix selector (`xs` for W3C, `xsd` for SOAP) in `XML → XSD`
+- **Tokens Pagination & Search:** Displays 100 tokens per page with `Prev / Next` navigation, scroll reset, and live filtering by type, tag name, attribute, value, or `line:col`.
+- **AST Tree Batching:** Keeps nodes collapsed by default (root level expanded) and loads children in batches of 50 with a `Show more` button.
+- **File Upload Modal:** Validates file extensions, size limit (25 MB), and binary characters, with an animated progress modal (`Reading file...` → `Parsing content...` → `Done!`).
 - **Utilities:** Built-in `Sample` loader per mode, `Clear`, `Specs` modal (pipeline rules and conventions), and separate upload controls for main input and XSD schema contract.
-
----
-
-## Performance Optimization & UX Engineering
-
-The interface was stress-tested against large XML payloads (including a generated **2,000-order `orders-large.xml` file, ~1.3 MB, >9,000 tokens**) to eliminate browser freezes and state race conditions:
-
-1. **Paginated & Searchable Tokens Table (`TokensTable.jsx`)**
-   - Renders **100 rows per page** inside a fixed-height scrollable container with a sticky table header and pinned `Prev / Next` footer, keeping DOM size constant.
-   - Resets scroll position to top when switching pages or searching and preserves each token's original global index (`#`).
-   - Live filter searches across token `type`, `name`/`target`, `value`, attribute keys/values, and `line:col` **before** paginating (instant JS filtering without DOM lag).
-2. **Lazy-Batched AST Tree (`AstNode.jsx`)**
-   - Expands only the root level by default (`depth < 1`) so deeply nested or wide documents do not mount thousands of nodes at once.
-   - Renders child nodes in **batches of 50** with an inline `Show N more (M left)` button per expanded node.
-3. **Memoized Tree Statistics (`App.jsx`)**
-   - Memoizes `getAstStats(ast)` via `useMemo` to prevent recursive AST traversals on every progress animation tick.
-4. **Synchronized Upload Progress Modal (`UploadProgressModal.jsx`)**
-   - Validates file extension against the active mode, enforces a **25 MB** upload limit (`MAX_UPLOAD_BYTES`), and rejects binary/control characters before ingestion.
-   - Drives both the progress bar width and numeric percentage from the same `requestAnimationFrame` loop across explicit stages: **Reading file...** (0–60%), **Parsing content...** (80%), **Done!** (100%), or **Upload failed**.
-   - Defers the `80% → 100%` transition and modal close (`pendingUploadFinishRef` + double `requestAnimationFrame`) until `autoConvert` finishes parsing and painting, preventing premature jumps on large files.
-5. **Stale Request Cancellation (`App.jsx`)**
-   - Cancels pending `fetch` calls via `AbortController` (`runAbortRef`) whenever switching between Manual JS and Auto (Node) or triggering a new run, and clears previous output immediately on engine change.
 
 ---
 
@@ -158,17 +138,37 @@ The interface was stress-tested against large XML payloads (including a generate
 
 ```text
 xml-parser-lab/
-├── web/                                  # React + Vite + Tailwind CSS frontend
-│   └── src/
-│       ├── App.jsx                       # Workspace layout, dual-engine orchestration, upload sync
-│       └── components/
-│           ├── CodeEditor.jsx            # Input editor with line numbers & error line highlighting
-│           ├── TokensTable.jsx           # Paginated (100/page) & searchable token inspector
-│           ├── AstNode.jsx               # Collapsible, lazy-batched (50/batch) AST tree viewer
-│           ├── CustomSelect.jsx          # Styled prefix selector (xs / xsd)
-│           └── UploadProgressModal.jsx   # rAF-synced upload & parsing progress modal
-├── auto-parser/                          # Optional Node.js API (fast-xml-parser + js-yaml)
-└── @engine/index.js                      # Pure JS parser/serializer/validator module alias
+├── auto-parser/                         # Optional Node.js API (fast-xml-parser + js-yaml)
+│   ├── converter.js                     # Library-based conversion & formatting logic
+│   ├── server.js                        # HTTP API server (port 3001)
+│   └── package.json
+├── manual-parser/                       # Pure JS zero-dependency engine
+│   ├── core/                            # Core lexer / tokenizer & utilities
+│   ├── parsers/                         # XML / YAML / XSD parsers
+│   ├── serializers/                     # JSON / YAML / XML serializers
+│   ├── services/                        # Conversion & schema services
+│   ├── tests/                           # Engine test suite
+│   ├── validators/                      # XSD validation logic
+│   └── index.js                         # Public engine entry point (@engine/index.js)
+├── web/                                 # React + Vite + Tailwind CSS frontend
+│   ├── public/                          # Static assets
+│   ├── src/
+│   │   ├── App.jsx                      # Workspace layout, dual-engine logic, upload handler
+│   │   └── components/
+│   │       ├── CodeEditor.jsx           # Input editor with line numbers & error highlighting
+│   │       ├── TokensTable.jsx          # Paginated (100/page) & searchable token table
+│   │       ├── AstNode.jsx              # Collapsible, batched (50/batch) AST tree viewer
+│   │       ├── CustomSelect.jsx         # Styled prefix selector (xs / xsd)
+│   │       └── UploadProgressModal.jsx  # Animated upload & parsing progress modal
+│   ├── .gitignore
+│   ├── eslint.config.js
+│   ├── index.html
+│   ├── package.json
+│   ├── postcss.config.js
+│   ├── README.md
+│   ├── tailwind.config.js
+│   └── vite.config.js
+└── .gitignore
 ```
 
 ---
@@ -212,18 +212,10 @@ npm start
 
 The API server runs at `http://localhost:3001`.
 
-### 3. Testing Large Payloads
-
-Upload `orders.xml`, `orders.xsd`, or a large dataset such as `orders-large.xml` (~1.3 MB, >9,000 tokens) to observe:
-- Smooth staged upload feedback (`Reading file...` → `Parsing content...` → `Done!`)
-- Constant-time browsing and filtering inside the `Tokens` tab (100 rows/page)
-- Responsive incremental expansion inside `AST Tree` (50 children/batch)
-- Exact line/column and XSD path diagnostics under `Validate XSD`
-
 ---
 
-## Suggested Final Workflow Check
+## Quick Usage Tips
 
-- Use **Manual JS** when inspecting **Tokens**, **AST Tree**, or evaluating pure zero-dependency parsing logic.
+- Use **Manual JS** when inspecting **Tokens**, **AST Tree**, or testing the custom zero-dependency parser.
 - Switch to **Auto (Node)** to compare conversion output and execution timing against `fast-xml-parser` and `js-yaml`.
 - Use **⇄ Swap** after converting XML → JSON / YAML / XSD to verify round-trip consistency.
