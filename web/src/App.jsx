@@ -221,7 +221,7 @@ function computeConversion(modeId, input, xsdInput, options) {
       });
       return {
         output: res.xml,
-        tokens: [],
+        tokens: getXmlTokensSafe(res.xml, options.pretty),
         ast: res.ast,
         astLabel: "Generated XML AST",
         errors: [],
@@ -256,7 +256,7 @@ function computeConversion(modeId, input, xsdInput, options) {
       });
       return {
         output: res.xml,
-        tokens: [],
+        tokens: getXmlTokensSafe(res.xml, options.pretty),
         ast: res.ast,
         astLabel: "Generated XML AST",
         errors: [],
@@ -336,8 +336,11 @@ function computeConversion(modeId, input, xsdInput, options) {
         pretty: options.pretty,
         indent: 2,
       });
-      const sampleTokens =
-        res.tokens || res.xsdTokens || getXmlTokensSafe(res.xml, options.pretty);
+      const sampleTokens = res.tokens?.length
+        ? res.tokens
+        : res.xsdTokens?.length
+          ? res.xsdTokens
+          : getXmlTokensSafe(res.xml, options.pretty);
       return {
         output: res.xml,
         tokens: sampleTokens,
@@ -426,6 +429,7 @@ export default function App() {
   const xsdFileInputRef = useRef(null);
   const pulseTimerRef = useRef(null);
   const handleRunRef = useRef(null);
+  const runAbortRef = useRef(null);
 
   const pendingUploadFinishRef = useRef(false);
   const uploadCloseTimerRef = useRef(null);
@@ -582,8 +586,8 @@ export default function App() {
       applyResult(
         {
           output: data.output,
-          tokens: data.tokens || [],
-          ast: data.ast || null,
+          tokens: [],
+          ast: null,
           astLabel: data.astLabel || "AST unavailable in Auto mode",
           errors: data.errors || [],
           status: {
@@ -636,9 +640,13 @@ export default function App() {
   //
   function handleRun() {
     isTypingRef.current = false;
+    runAbortRef.current?.abort();
     if (engine === "auto") {
+      const controller = new AbortController();
+      runAbortRef.current = controller;
       runAutoEngine(modeId, input, options, {
         switchTab: true,
+        signal: controller.signal,
         xsdText: xsdInput,
       });
     } else {
@@ -649,7 +657,6 @@ export default function App() {
     clearTimeout(pulseTimerRef.current);
     pulseTimerRef.current = setTimeout(() => setShortcutPulse(false), 600);
   }
-
   // Health check for auto-parser backend
   useEffect(() => {
     let cancelled = false;
@@ -726,10 +733,11 @@ export default function App() {
 
   function handleSelectEngine(nextEngine) {
     if (nextEngine === engine) return;
+    runAbortRef.current?.abort();
     isTypingRef.current = false;
     setEngine(nextEngine);
     setActiveTab("result");
-    if (!autoConvert) clearOutput();
+    clearOutput();
   }
 
   function handleSelectMode(nextId) {
@@ -1458,8 +1466,8 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="p-8 text-sm text-slate-400">
-                    {engine === "auto" && !["xml-to-xsd", "validate", "xsd-to-xml"].includes(modeId)
-                      ? "AST Tree is only exposed in Manual JS mode and shared XSD modes."
+                    {engine === "auto"
+                      ? "Tokens & AST Tree are only available in Manual JS mode."
                       : "No AST generated yet. Run a conversion or validation first."}
                   </div>
                 ))}
